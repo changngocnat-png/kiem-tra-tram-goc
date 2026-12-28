@@ -354,6 +354,98 @@ function kyHieu(ma, font) { // mã ký tự trong phông Wingdings -> true / fal
   ma &= 0xFF; return w[0].includes(ma) ? true : w[1].includes(ma) ? false : null;
 }
 const batTat = e => { const v = wa(e, 'val') ?? e.getAttributeNS(W14, 'val'); return !['0', 'false', 'off'].includes(v || '1'); };
+/* ---------- ô tick dạng điều khiển, hình vẽ, ảnh: đọc trước khi kiểm tra ---------- */
+const V = 'urn:schemas-microsoft-com:vml', AX = 'http://schemas.microsoft.com/office/2006/activeX';
+let TRANG_THAI = new Map(); // phần tử object/control/drawing/pict -> { o: true | false | null, k: kiểu ô, chac: đã rõ định dạng }
+const trangThai = n => TRANG_THAI.get(n) || { o: null, k: n.localName };
+function docCfb(u, ten) { // lấy một luồng trong tệp OLE (Compound File)
+  const v = new DataView(u.buffer, u.byteOffset, u.length), ss = 1 << v.getUint16(30, true), sm = 1 << v.getUint16(32, true), vt = s => (s + 1) * ss;
+  const fat = [], ds = []; for (let i = 0; i < 109; i++) { const s = v.getUint32(76 + i * 4, true); if (s < 0xFFFFFFFA) ds.push(s); }
+  for (const s of ds) for (let i = 0; i < ss / 4; i++) fat.push(v.getUint32(vt(s) + i * 4, true));
+  const noi = (s, bang, lay) => { const r = []; for (let k = 0; s < 0xFFFFFFFA && k < 1e5; k++, s = bang[s]) r.push(...lay(s)); return Uint8Array.from(r); };
+  const lon = s => noi(s, fat, x => u.subarray(vt(x), vt(x) + ss)), dir = lon(v.getUint32(48, true)), d = new DataView(dir.buffer);
+  const mf = lon(v.getUint32(60, true)), mfv = new DataView(mf.buffer), mfat = Array.from({ length: mf.length / 4 }, (_, i) => mfv.getUint32(i * 4, true));
+  let goc, t; for (let p = 0; p + 128 <= dir.length; p += 128) {
+    const n = new TextDecoder('utf-16le').decode(dir.subarray(p, p + Math.max(0, d.getUint16(p + 64, true) - 2))), e = { s: d.getUint32(p + 116, true), n: d.getUint32(p + 120, true) };
+    if (dir[p + 66] === 5) goc = e; else if (n.toLowerCase() === ten) t = e;
+  }
+  if (!t) return null; if (t.n >= v.getUint32(56, true)) return lon(t.s).subarray(0, t.n);
+  const nho = lon(goc.s); return noi(t.s, mfat, x => nho.subarray(x * sm, x * sm + sm)).subarray(0, t.n);
+}
+/* Microsoft Forms CheckBox/OptionButton, cấu trúc MorphDataControl trong [MS-OFORMS] 2.2.5: thuộc tính Value là "1" hoặc "0" */
+function docMsForms(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.length); if (b[0] !== 0 || b[1] !== 2) return null;
+  const m1 = v.getUint32(4, true), co = i => m1 >>> i & 1; let p = 12, gt = 0;
+  const kich = [4, 4, 4, 4, 1, 1, 1, 1, 0, 2, 4, 2, 2, 2, 2, 2, 1, 1, 1, 0, 1, 1, 4, 4, 4, 4, 4, 2, 2, 2];
+  for (let i = 0; i < 30; i++) if (co(i) && kich[i]) { p = Math.ceil(p / kich[i]) * kich[i]; if (i === 22) gt = v.getUint32(p, true); p += kich[i]; }
+  if (!co(22)) return false;
+  p = Math.ceil(p / 4) * 4 + (co(8) ? 8 : 0); const n = gt & 0x7FFFFFFF, s = new TextDecoder(gt >>> 31 ? 'latin1' : 'utf-16le').decode(b.subarray(p, p + n));
+  return s === '1' ? true : s === '0' || s === '' ? false : null;
+}
+/* ô tick của trang web dán vào Word (Forms.HTML:Checkbox): mã lớp rồi đến đoạn HTML mã UTF-16 */
+function docHtmlOcx(b) {
+  for (const cs of ['utf-16le', 'latin1']) for (const l of [0, 1]) {
+    const m = /<INPUT\b[^>]*>?/i.exec(new TextDecoder(cs).decode(b.subarray(l))); if (m) return /\sCHECKED\b/i.test(m[0].replace(/"[^"]*"/g, '""'));
+  }
+  return null;
+}
+async function docAnh(blob) { // ảnh hình ô vuông/tròn: phần giữa trắng là chưa tick, có nét là đã tick
+  let a; try { a = await createImageBitmap(blob); } catch { return null; }
+  const n = 64, c = document.createElement('canvas'); c.width = c.height = n; const g = c.getContext('2d', { willReadFrequently: true });
+  if (a.width / a.height > 1.6 || a.height / a.width > 1.6 || a.width > 600) return null;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, n, n); g.drawImage(a, 0, 0, n, n); const d = g.getImageData(0, 0, n, n).data, net = (x, y) => Math.min(...d.slice((y * n + x) * 4, (y * n + x) * 4 + 3)) < 190;
+  let x0 = n, x1 = -1, y0 = n, y1 = -1; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (net(x, y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const w = x1 - x0, h = y1 - y0; if (w < 20 || h < 20 || w / h > 1.6 || h / w > 1.6) return null;
+  let k = 0, t = 0; for (let y = Math.ceil(y0 + h * .27); y <= y0 + h * .73; y++) for (let x = Math.ceil(x0 + w * .27); x <= x0 + w * .73; x++) { t++; k += net(x, y); }
+  return k / t < .02 ? false : k / t > .98 ? null : true;
+}
+/* Word lưu ô tick của trang web dán vào thành ảnh WMF/EMF bọc một bitmap nhỏ (13 x 13 điểm): lấy bitmap đó ra */
+function docWmf(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.length);
+  for (let p = 18; p + 40 < b.length; p += 2) {
+    if (v.getUint32(p, true) !== 40 || v.getUint16(p + 12, true) !== 1 || v.getUint32(p + 16, true)) continue;
+    const w = v.getInt32(p + 4, true), h = Math.abs(v.getInt32(p + 8, true)), bpp = v.getUint16(p + 14, true); if (w < 8 || w > 200 || h < 8 || h > 200 || ![1, 4, 8, 16, 24, 32].includes(bpp)) continue;
+    const mau = bpp <= 8 ? (v.getUint32(p + 32, true) || 1 << bpp) * 4 : 0, n = 40 + mau + Math.ceil(w * bpp / 32) * 4 * h; if (p + n > b.length) continue;
+    const o = new Uint8Array(14 + n), d = new DataView(o.buffer); o[0] = 66; o[1] = 77; d.setUint32(2, 14 + n, true); d.setUint32(10, 54 + mau, true); o.set(b.subarray(p, p + n), 14); return new Blob([o], { type: 'image/bmp' });
+  }
+  return null;
+}
+async function docTrangThai(z, xml, doc, rel, anh) {
+  TRANG_THAI = new Map();
+  const tep = async n => z.has(n) ? giaiNen(z.get(n)) : null, dan = (goc, t) => t.startsWith('/') ? t.slice(1) : new URL(t, 'http://x/' + goc).pathname.slice(1);
+  const hex = b => [...b.subarray(b[0] === 0xD0 ? 0 : 16, 96)].map(x => x.toString(16).padStart(2, '0')).join('');
+  for (const n of [...xml.getElementsByTagNameNS(W, '*')].filter(n => ['object', 'control', 'drawing', 'pict'].includes(n.localName))) {
+    const ct = n.localName === 'control' ? n : q$(n, 'control')[0]; let r = null;
+    try {
+      if (ct) {
+        r = { o: null, k: 'điều khiển ' + (wa(ct, 'name') || '') };
+        const f = rel[ct.getAttributeNS(R, 'id')], duong = f && dan('word/', f), ax = duong && z.has(duong) ? new DOMParser().parseFromString(await doc(duong), 'application/xml').documentElement : null;
+        if (ax) {
+          const id = (ax.getAttributeNS(AX, 'classid') || '').toUpperCase(), luu = ax.getAttributeNS(AX, 'persistence'), so = id.slice(1, 9); r.k = `điều khiển ${id} ${luu}`;
+          const pr = [...ax.getElementsByTagNameNS(AX, 'ocxPr')].map(e => [e.getAttributeNS(AX, 'name'), e.getAttributeNS(AX, 'value')]), ms = /^\{8BD21D[456]0-EC42/.test(id), web = /^\{5512D11[68]-5CC6/.test(id);
+          if (pr.length) { const x = pr.find(x => /^(checked|value)$/i.test(x[0] || '')); if (x && (ms || web)) r.o = /^(1|-1|true|checked)$/i.test(x[1]) ? true : /^(0|false|)$/i.test(x[1]) ? false : null; r.k += ' ' + pr.map(x => x[0]).join(','); }
+          const rf = duong.replace(/([^/]+)$/, '_rels/$1.rels'), rid = ax.getAttributeNS(R, 'id');
+          if (rid && z.has(rf)) {
+            const e = [...new DOMParser().parseFromString(await doc(rf), 'application/xml').getElementsByTagName('Relationship')].find(e => e.getAttribute('Id') === rid); let b = e && await tep(dan(duong, e.getAttribute('Target')));
+            if (b) {
+              r.k += ` ${b.length} byte ${hex(b)}`;
+              if (b[0] === 0xD0 && b[1] === 0xCF) b = docCfb(b, 'contents') || b; else if (parseInt(so, 16) === new DataView(b.buffer, b.byteOffset, b.length).getUint32(0, true)) b = b.subarray(16);
+              if (ms) { r.o = docMsForms(b); r.chac = true; } else if (web) r.o = docHtmlOcx(b);
+            }
+          }
+        }
+      }
+      if (!r || r.o === null) {
+        const hop = q$(n, 'txbxContent')[0], im = [...n.getElementsByTagNameNS(A, 'blip'), ...n.getElementsByTagNameNS(V, 'imagedata')][0];
+        if (!ct && hop) { const c = q$(hop, 'p').flatMap(docO), o = c.filter(x => typeof x !== 'string'), s = gon(c.filter(x => typeof x === 'string').join('')); r = { o: o.length === 1 ? o[0].o : o.length ? null : /^[xv√]$/i.test(s) ? true : s ? null : false, k: 'hộp chữ' }; }
+        else if (im) { const id = im.getAttributeNS(R, 'embed') || im.getAttributeNS(R, 'id'), meta = /\.(wmf|emf)$/i.test(rel[id] || ''), goc = meta ? await tep(dan('word/', rel[id])) : null, a = goc ? docWmf(goc) : anh[id], t = a ? await docAnh(a) : null; r = r ? { ...r, o: t } : { o: t, k: '' }; if (meta && t !== null) r.chac = true; r.k += ' ảnh' + (a ? '' : ' không có bitmap') + ' ' + (/\.\w+$/.exec(rel[id] || '')?.[0] || 'không kèm trong file'); }
+        else r ||= { o: null, k: n.localName === 'object' ? 'đối tượng nhúng' : 'hình vẽ' };
+      }
+    } catch (e) { r = { o: null, k: (r?.k || n.localName) + ' lỗi đọc' }; }
+    TRANG_THAI.set(n, r);
+  }
+}
+
 /* trả về dãy phần tử của đoạn: chuỗi chữ hoặc {o: true | false | null}; null là có ô nhưng không đọc được trạng thái */
 function docO(p) {
   const ra = [], chuoi = s => { typeof ra.at(-1) === 'string' ? ra[ra.length - 1] += s : ra.push(s); };
@@ -365,7 +457,7 @@ function docO(p) {
       if (c) { const x = c.getElementsByTagNameNS(W14, 'checked')[0]; ra.push({ o: x ? batTat(x) : false }); return; }
     }
     if (t === 'checkBox') { const x = con(n, 'checked')[0] || con(n, 'default')[0]; ra.push({ o: x ? batTat(x) : false }); return; }
-    if (['object', 'control', 'drawing', 'pict'].includes(t)) { ra.push({ o: null }); return; }
+    if (['object', 'control', 'drawing', 'pict'].includes(t)) { ra.push(trangThai(n)); return; }
     if (t === 'AlternateContent') { const c = n.children[0]; if (c) di(c); return; }
     if (t === 'sym') { const x = kyHieu(parseInt(wa(n, 'char'), 16), wa(n, 'font')); x === null ? chuoi(' ') : ra.push({ o: x }); return; }
     if (t === 't') {
@@ -391,6 +483,10 @@ function docCoKhong(p) {
   return laCo ? [o[0], undefined] : [undefined, o[0]];
 }
 function ktTick(kq, P, tim) {
+  /* Kiểu ô chưa rõ định dạng mà cả file không có ô nào đọc ra "đã tick": không dám kết luận là chưa tick */
+  const lap = P.map(x => docO(x[0])).filter(d => /tiếp cận đến vùng|quy chuẩn|^[^\p{L}]*(Có|Không)(?!\p{L})/iu.test(gon(d.filter(x => typeof x === 'string').join('')))).flat().filter(x => x.k && !x.chac), ngo = lap.length && !lap.some(x => x.o);
+  if (ngo) for (const x of lap) x.o = null;
+  const kieu = p => { const k = [...new Set(docO(p).filter(x => x.o === null && x.k).map(x => x.k.trim()))].join('; '); return k ? `Mở hồ sơ để xem. Kiểu ô tick (thông tin để bổ sung cho trang): ${k}` : 'Mở hồ sơ để xem'; };
   const nhom = 'Dấu tick', V6 = 'Mục 6.1.2', V7 = 'Mục 7. Kết luận', bang = [];
   const i7 = tim(/7\.\s*KẾT LUẬN/i), tu7 = Math.max(i7, 0);
   const cau = [['Tiếp cận vùng tuân thủ', /tiếp cận đến vùng tuân thủ không/i], ['Tiếp cận vùng liên quan', /tiếp cận đến vùng liên quan không/i]].map(([ten, re]) => { const i = tim(re); return { ten, p: i < 0 ? null : P[i], tt: i < 0 ? [] : docCoKhong(P[i][0]) }; });
@@ -407,7 +503,7 @@ function ktTick(kq, P, tim) {
     if (!x) them('THIEU', c.ten, V6, `Không thấy câu hỏi "${c.ten}"`, '(không có dòng này)', null, 'Kiểm tra lại mẫu hồ sơ');
     else if (!coO) them('DOICHIEU', c.ten, V6, `${c.ten}: ${KD[0].toLowerCase() + KD.slice(1)}`, 'Không đọc được', x, DXKD);
     else if (a && b) them('LOI', c.ten, V6, `${c.ten}: tick cả "Có" và "Không"`, 'Có và Không', x, 'Chỉ tick 1 trong 2 ô');
-    else if (a === null || b === null) them('DOICHIEU', c.ten, V6, `${c.ten}: có ô tick nhưng không đọc được trạng thái`, 'Không đọc được', x, 'Mở hồ sơ để xem');
+    else if (a === null || b === null) them('DOICHIEU', c.ten, V6, `${c.ten}: có ô tick nhưng không đọc được trạng thái`, 'Không đọc được', x, kieu(x.p));
     else if (a || b) them('DAT', c.ten, V6, `${c.ten}: đã tick "${a ? 'Có' : 'Không'}"`, a ? 'Có' : 'Không', x);
     else them('THIEU', c.ten, V6, `${c.ten}: chưa tick ô nào`, '(chưa tick)', x, 'Tick 1 trong 2 ô Có/Không');
   }
@@ -415,7 +511,7 @@ function ktTick(kq, P, tim) {
   if (!ph || !kph) them('THIEU', K, V7, 'Không thấy đủ hai dòng phù hợp / không phù hợp quy chuẩn', '(không có dòng này)', ph || kph, 'Kiểm tra lại mẫu hồ sơ');
   else if (!coO) them('DOICHIEU', K, V7, `Kết luận: ${KD[0].toLowerCase() + KD.slice(1)}`, 'Không đọc được', ph, DXKD, [kph]);
   else if (ph.o && kph.o) them('LOI', K, V7, 'Tick cả "phù hợp" và "không phù hợp" quy chuẩn', 'Phù hợp và Không phù hợp', ph, 'Chỉ tick 1 trong 2 ô', [kph]);
-  else if (ph.o === null || kph.o === null) them('DOICHIEU', K, V7, 'Kết luận: có ô tick nhưng không đọc được trạng thái', 'Không đọc được', ph, 'Mở hồ sơ để xem', [kph]);
+  else if (ph.o === null || kph.o === null) them('DOICHIEU', K, V7, 'Kết luận: có ô tick nhưng không đọc được trạng thái', 'Không đọc được', ph, kieu(ph.o === null ? ph.p : kph.p), [kph]);
   else if (kph.o) { them('DAT', K, V7, 'Đã tick "không phù hợp quy chuẩn", không cần tick Giới hạn an toàn', 'Không phù hợp quy chuẩn', kph); }
   else if (!ph.o) them('THIEU', K, V7, 'Chưa tick kết luận phù hợp hay không phù hợp quy chuẩn', '(chưa tick)', ph, 'Tick 1 trong 2 ô', [kph]);
   else {
@@ -423,7 +519,7 @@ function ktTick(kq, P, tim) {
     const x = gk || gc || ph;
     if (!gk || !gc) them('THIEU', G, V7, 'Đã tick phù hợp nhưng không thấy đủ hai dòng Không / Có của Giới hạn an toàn', '(không có dòng này)', x, 'Kiểm tra lại mẫu hồ sơ');
     else if (gk.o && gc.o) them('LOI', G, V7, 'Giới hạn an toàn: tick cả "Không" và "Có"', 'Không và Có', gk, 'Chỉ tick 1 trong 2 ô', [gc]);
-    else if (gk.o === null || gc.o === null) them('DOICHIEU', G, V7, 'Giới hạn an toàn: có ô tick nhưng không đọc được trạng thái', 'Không đọc được', gk, 'Mở hồ sơ để xem', [gc]);
+    else if (gk.o === null || gc.o === null) them('DOICHIEU', G, V7, 'Giới hạn an toàn: có ô tick nhưng không đọc được trạng thái', 'Không đọc được', gk, kieu(gk.o === null ? gk.p : gc.p), [gc]);
     else if (gk.o || gc.o) them('DAT', G, V7, `Giới hạn an toàn: đã tick "${gk.o ? 'Không' : 'Có'}"`, gk.o ? 'Không' : 'Có', gk.o ? gk : gc);
     else them('THIEU', G, V7, 'Đã tick phù hợp quy chuẩn nhưng chưa tick Giới hạn an toàn Không/Có', '(chưa tick)', gk, 'Tick 1 trong 2 ô Không/Có', [gc]);
   }
@@ -686,11 +782,12 @@ async function mo(buf, ten, dm) {
   const doc = async n => dec.decode(await giaiNen(z.get(n)));
   const xml = new DOMParser().parseFromString(await doc('word/document.xml'), 'application/xml');
   if (xml.getElementsByTagName('parsererror').length) throw new Error('la');
-  const { kq, tt, soSanh, tick } = kiemTra(xml, ten, dm), { nhan, chuThich } = boiVang(xml, kq);
   const rel = {}, relsTxt = z.has('word/_rels/document.xml.rels') ? await doc('word/_rels/document.xml.rels') : '';
   if (relsTxt) for (const r of new DOMParser().parseFromString(relsTxt, 'application/xml').getElementsByTagName('Relationship')) rel[r.getAttribute('Id')] = r.getAttribute('Target');
   const anh = {};
   for (const id in rel) { const n = 'word/' + rel[id].replace(/^\/?(word\/)?/, ''), m = /\.(png|jpe?g|gif|bmp)$/i.exec(n); if (m && z.has(n)) anh[id] = new Blob([await giaiNen(z.get(n))], { type: 'image/' + m[1].toLowerCase().replace('jpg', 'jpeg') }); }
+  await docTrangThai(z, xml, doc, rel, anh);
+  const { kq, tt, soSanh, tick } = kiemTra(xml, ten, dm), { nhan, chuThich } = boiVang(xml, kq);
   return { z, xml, kq, tt, soSanh, tick, nhan, chuThich, relsTxt, doc, anh };
 }
 
@@ -812,6 +909,7 @@ function veHoSo(x) {
       if (c.localName === 't') e.append(c.textContent); else if (c.localName === 'br') e.append(E('br')); else if (c.localName === 'tab') e.append('\u2003');
       else if (c.localName === 'sym') { const k = kyHieu(parseInt(wa(c, 'char'), 16), wa(c, 'font')); e.append(k === null ? '' : k ? '☒' : '☐'); }
       else if (c.localName === 'fldChar') { const o = q$(c, 'checkBox')[0]; if (o) { const y = con(o, 'checked')[0] || con(o, 'default')[0]; e.append(y && batTat(y) ? '☒' : '☐'); } }
+      else if (typeof trangThai(c).o === 'boolean' && (trangThai(c).chac || !/ảnh/.test(trangThai(c).k))) e.append(trangThai(c).o ? '☒' : '☐');
       else if (['drawing', 'pict'].includes(c.localName)) for (const b of [...c.getElementsByTagNameNS(A, 'blip'), ...c.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'imagedata')]) {
         const id = b.getAttributeNS(R, 'embed') || b.getAttributeNS(R, 'id'); if (!anh[id]) continue;
         const u = URL.createObjectURL(anh[id]); x.urls.push(u); const i = E('img'); i.src = u; i.alt = 'Ảnh trong hồ sơ'; e.append(i);
